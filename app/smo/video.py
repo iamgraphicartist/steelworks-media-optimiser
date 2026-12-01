@@ -221,9 +221,13 @@ def compress_video(ffmpeg: str, ffprobe: str, src: str, out: str, progress=None,
     info = probe(ffprobe, src)
     side = target_side(preset, display_long)
     kbps, fps = playback_caps(preset, info.width, info.height, info.fps, side)
-    run(compress_args(ffmpeg, src, out, side, P["crf"], P["audio"], kbps, fps, info.fps or None),
-        info.duration, progress, cancelled)
-    info.psnr = measure_psnr(ffmpeg, src, out) if check else None
+    # Quality comes first: if the bitrate ceiling would cost visible quality, raise it, then drop it.
+    for cap in (kbps, kbps * 2, None):
+        run(compress_args(ffmpeg, src, out, side, P["crf"], P["audio"], cap, fps, info.fps or None),
+            info.duration, progress, cancelled)
+        info.psnr = measure_psnr(ffmpeg, src, out) if check else None
+        if info.psnr is None or info.psnr >= P["min_psnr"]:
+            break
     return info
 
 
