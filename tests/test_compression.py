@@ -259,8 +259,7 @@ class TestVideo(unittest.TestCase):
             frames = [subprocess.run([FFPROBE, "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries",
                                       "stream=nb_read_frames,r_frame_rate,avg_frame_rate", "-of", "csv=p=0", f],
                                      capture_output=True, text=True).stdout.strip() for f in (self.gif, out)]
-            print("
-GIF PSNR", info.psnr, "|", ver, "| gif frames/rates", frames[0], "| mp4", frames[1])
+            print("\nGIF PSNR", info.psnr, "|", ver, "| gif frames/rates", frames[0], "| mp4", frames[1])
         self.assertGreaterEqual(info.psnr, video.PRESETS["best"]["min_psnr"])
         p = video.probe(FFPROBE, out)
         self.assertEqual(p.codec, "h264")
