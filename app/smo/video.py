@@ -121,19 +121,29 @@ def compress_args(ffmpeg: str, src: str, out: str, side: int = MAX_SIDE, crf: in
 def gif_args(ffmpeg: str, src: str, out: str, side: int = MAX_SIDE, crf: int = CRF,
              maxrate_k: Optional[int] = None, fps: Optional[float] = None) -> list[str]:
     # GIF frame sizes may be odd; H.264 4:2:0 needs even dimensions.
+    # GIFs are RGB: convert with an explicit BT.709 matrix and say so in the file, so every player
+    # (and every ffmpeg version) shows the same colours.
     vf = (f"scale='min({side},iw)':'min({side},ih)':force_original_aspect_ratio=decrease:flags=lanczos,"
-          "scale=trunc(iw/2)*2:trunc(ih/2)*2" + (f",fps={fps:g}" if fps else "") + ",format=yuv420p")
+          "scale=trunc(iw/2)*2:trunc(ih/2)*2:out_color_matrix=bt709:out_range=tv"
+          + (f",fps={fps:g}" if fps else "") + ",format=yuv420p")
     return [ffmpeg, "-hide_banner", "-nostdin", "-y", "-i", src, "-an", "-vf", vf,
             "-c:v", "libx264", "-preset", "slow", "-crf", str(crf), "-profile:v", "high",
+            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
             *_rate_args(maxrate_k, fps),
             "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", out]
 
 
-def measure_psnr(ffmpeg: str, src: str, out: str) -> Optional[float]:
-    """Average PSNR (dB) of the encode against the source, compared at the encode's size."""
+def measure_psnr(ffmpeg: str, src: str, out: str, rgb_source: bool = False) -> Optional[float]:
+    """Average PSNR (dB) of the encode against the source, compared at the encode's size.
+    For RGB sources (GIFs) both sides go through the same explicit BT.709 conversion."""
     import re
-    flt = ("[1:v][0:v]scale2ref=flags=lanczos[ref][enc];"
-           "[enc]format=yuv420p[e];[ref]format=yuv420p[r];[e][r]psnr")
+    if rgb_source:
+        flt = ("[1:v][0:v]scale2ref=flags=lanczos:out_color_matrix=bt709:out_range=tv[ref][enc];"
+               "[enc]scale=in_color_matrix=bt709:in_range=tv:out_color_matrix=bt709:out_range=tv,format=yuv420p[e];"
+               "[ref]format=yuv420p[r];[e][r]psnr")
+    else:
+        flt = ("[1:v][0:v]scale2ref=flags=lanczos[ref][enc];"
+               "[enc]format=yuv420p[e];[ref]format=yuv420p[r];[e][r]psnr")
     r = subprocess.run([ffmpeg, "-hide_banner", "-nostdin", "-i", out, "-i", src, "-filter_complex", flt,
                         "-an", "-f", "null", "-"], capture_output=True, text=True, encoding="utf-8",
                        errors="replace", creationflags=_NO_WINDOW)
@@ -245,7 +255,7 @@ def gif_to_mp4(ffmpeg: str, ffprobe: str, src: str, out: str, progress=None, can
         # GIFs are short and flat: no bitrate cap (the retries must be able to raise quality), and their
         # timing is kept as it is (GIF frame delays vary, and ffmpeg may report a nominal 100 fps).
         run(gif_args(ffmpeg, src, out, side, crf), info.duration, progress, cancelled)
-        info.psnr = measure_psnr(ffmpeg, src, out) if check else None
+        info.psnr = measure_psnr(ffmpeg, src, out, rgb_source=True) if check else None
         if info.psnr is None or info.psnr >= P["min_psnr"]:
             break
     return info
