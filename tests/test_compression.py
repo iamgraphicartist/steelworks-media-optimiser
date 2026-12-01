@@ -205,10 +205,34 @@ class TestVideo(unittest.TestCase):
         self.assertEqual(video.probe(FFPROBE, out).width, 3840)
         self.assertGreaterEqual(info.psnr, video.PRESETS["best"]["min_psnr"])
 
-    def test_best_uses_1080p_when_shown_small(self):
+    def test_best_uses_720p_for_a_thumbnail(self):
+        # several thumbnails play at once on a slide, so each is sized to what it needs
         out = os.path.join(self.tmp, "best_small.mp4")
-        video.compress_video(FFMPEG, FFPROBE, self.src, out, preset="best", display_long=500)
-        self.assertEqual(video.probe(FFPROBE, out).width, 1920)
+        video.compress_video(FFMPEG, FFPROBE, self.src, out, preset="best", display_long=300)
+        self.assertEqual(video.probe(FFPROBE, out).width, 1280)
+
+    def test_best_is_twice_the_shown_size(self):
+        out = os.path.join(self.tmp, "best_mid.mp4")
+        video.compress_video(FFMPEG, FFPROBE, self.src, out, preset="best", display_long=800)
+        self.assertEqual(video.probe(FFPROBE, out).width, 1600)
+
+    def test_high_frame_rate_is_halved_for_smooth_playback(self):
+        src = os.path.join(self.tmp, "fast.mp4")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=60",
+                        "-t", "1", src], check=True)
+        out = os.path.join(self.tmp, "fast_out.mp4")
+        video.compress_video(FFMPEG, FFPROBE, src, out, preset="best", display_long=640)
+        self.assertAlmostEqual(video.probe(FFPROBE, out).fps, 30, delta=0.1)
+
+    def test_playback_caps(self):
+        kbps, fps = video.playback_caps("best", 3840, 2160, 23.976, 1920)
+        self.assertEqual((kbps, fps), (12000, None))
+        kbps, fps = video.playback_caps("best", 3840, 2160, 50, 1280)
+        self.assertEqual(fps, 25)
+        self.assertLess(kbps, 12000)
+        self.assertEqual(video.playback_caps("best", 1920, 1080, 120, 1920)[1], 30)
+        self.assertEqual(video.target_side("best", 0), 1920, "unknown size keeps 1080p")
+        self.assertEqual(video.target_side("best", 3000), 3840)
 
     def test_portrait_long_edge_capped(self):
         src = os.path.join(self.tmp, "portrait.mp4")

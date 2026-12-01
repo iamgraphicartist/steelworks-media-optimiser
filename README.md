@@ -9,7 +9,7 @@ Click **Optimise deck** and it does all of this by itself, asking only once, bef
 | **Review** | Lists every image, GIF and video with file size, pixel size and on-slide size (crop included), plus hidden, switched-off, off-slide and fully covered media, and uneven thumbnail grids. |
 | **Clean up** | Removes media nobody can see, after you tick through a review list. |
 | **Images** | Resizes to 2× the on-slide size, so images stay sharp on high-res screens (max 4096 px, never upscaled). Photos become JPEG 92 with full colour detail, transparent images WebP, and logos or graphics stay lossless. Every result is compared with the original (PSNR ≥ 40 dB, i.e. no visible difference) and only kept if it looks the same **and** is at least 30% smaller. Crops and scale modes stay exactly the same. |
-| **Videos & GIFs** | Finds each original video in the Steelworks Dropbox (team folders, shared folders, files that aren't synced), proves it's the exact file by SHA-1, compresses it (1080p, H.264 CRF 22, AAC 128k, faststart) and puts it back. GIFs become silent, looping, autoplaying MP4s. |
+| **Videos & GIFs** | Finds each original video in the Steelworks Dropbox (team folders, shared folders, files that aren't synced), proves it's the exact file by SHA-1, compresses it to twice the size it's shown on the slide (H.264, at most 30 fps, with a bitrate ceiling so a slide full of videos still plays smoothly) and puts it back. Running it again on an optimised deck redoes videos from their originals. GIFs become silent, looping, autoplaying MP4s. |
 | **Spacing** | Sets thumbnail grids to even gaps (12 px by default; change it in Settings), keeping the outer edges. Collages and overlapping layouts are skipped. |
 | **Deck details** | Edit the cover, the client name in the header and the date in the footer across every slide at once, keeping fonts and styles. Dates can be set to today as *19 November 2026* or *November 2026*, by hand or automatically when optimising. |
 | **Alignment** | Puts repeating headers and footers (logos, titles, page numbers) in the same place on every slide, and snaps text and layers that sit a few pixels off a margin or column. |
@@ -63,7 +63,7 @@ Nothing the tool produces should look worse than the original:
 | | Best quality (default) | Smaller files (Settings) |
 |---|---|---|
 | Images | 2× on-slide size, up to 4096 px; JPEG 92 at 4:4:4, WebP 95, graphics lossless | 1.5×, up to 2560 px; JPEG 86, WebP 88 |
-| Videos | H.264 CRF 18, 2× on-slide size (at least 1080p, up to 4K), AAC 192k | CRF 22, 1080p, AAC 128k |
+| Videos | H.264 CRF 18, 2× on-slide size (720p to 4K), ≤30 fps, peak 12 Mbps at 1080p, AAC 192k | CRF 22, 1.5× on-slide size (540p to 1080p), ≤30 fps, peak 6 Mbps at 1080p, AAC 128k |
 | GIFs | Silent looping MP4; re-encoded at higher quality until it matches | the same, CRF 20 |
 | Check | Every result is decoded and compared with the original (images ≥ 40 dB PSNR, video ≥ 38 dB). If it would look worse, the original is kept. | ≥ 36 dB / 34 dB |
 
@@ -208,7 +208,7 @@ python scripts/run_js_tests.py
 ```
 
 * `tests/test_matching_hashing.py`: name normalisation, fuzzy scoring and ranking, SHA-1 helpers, `find_source` (the hash decides, not the name; mismatched downloads are deleted; failing sources don't stop others; cache).
-* `tests/test_compression.py`: both quality presets (2× / 4096 and 1.5× / 2560), never upscaling, JPEG 4:4:4 vs WebP by real alpha, lossless graphics, the PSNR quality gate, the 30% rule, ICC kept, upright copies of EXIF-rotated photos, animated inputs, and real ffmpeg runs (4K kept when shown full-screen, 1080p when small, portrait, AAC, faststart, GIF to silent MP4, measured PSNR).
+* `tests/test_compression.py`: both quality presets (2× / 4096 and 1.5× / 2560), never upscaling, JPEG 4:4:4 vs WebP by real alpha, lossless graphics, the PSNR quality gate, the 30% rule, ICC kept, upright copies of EXIF-rotated photos, animated inputs, and real ffmpeg runs (4K kept when shown full-screen, 720p for thumbnails, 2× the shown size, 60 fps halved, portrait, AAC, faststart, GIF to silent MP4, measured PSNR).
 * `tests/test_figma_desktop.py`: adding the plugin to Figma desktop's settings (other plugins and settings untouched, ids unique, stale entries replaced, backup kept).
 * `tests/test_export.py`: the *files to replace* folder (named by slide, list and instructions, only what still needs a person).
 * `tests/test_bridge_dropbox.py`: pairing codes are single-use, stale tokens, RPC with progress, blob hash check, path traversal, DNS-rebinding guard, Private Network Access preflight, the Dropbox team-root header, unmounted shared folders, stream-hashing, preferring a synced local copy, DPAPI at rest.

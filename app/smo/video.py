@@ -14,18 +14,50 @@ MAX_SIDE = 1920          # long edge; 1920x1080 for landscape, 1080x1920 for por
 CRF = 22
 AUDIO_BITRATE = "128k"
 
-# Quality presets (Settings > Quality). "best" is visually lossless: CRF 18, sized
-# to 2x the on-slide size (at least 1080p, at most 4K, never upscaled), 192k audio,
-# and a measured PSNR check against the source afterwards.
+# Quality presets (Settings > Quality). "best" is visually lossless at the size the
+# video is shown: CRF 18, sized to 2x its on-slide size (so it stays sharp full screen
+# on a 4K display; at least 720p, at most 4K, never upscaled), 192k audio, and a
+# measured PSNR check against the source afterwards.
+# Decks often play several videos at once, so every encode is also made easy to play:
+# at most 30 fps and a peak bitrate that scales with the picture size ("rate_1080" is
+# the cap in kbit/s for a 1920x1080 picture).
 PRESETS = {
-    "best":    {"crf": 18, "gif_crf": 14, "audio": "192k", "min_side": 1920, "max_side": 3840, "scale": 2.0, "min_psnr": 38.0},
-    "smaller": {"crf": 22, "gif_crf": 20, "audio": "128k", "min_side": 1920, "max_side": 1920, "scale": 1.0, "min_psnr": 34.0},
+    "best":    {"crf": 18, "gif_crf": 14, "audio": "192k", "min_side": 1280, "max_side": 3840, "scale": 2.0,
+                "min_psnr": 38.0, "rate_1080": 12000, "max_fps": 30},
+    "smaller": {"crf": 22, "gif_crf": 20, "audio": "128k", "min_side": 960, "max_side": 1920, "scale": 1.5,
+                "min_psnr": 34.0, "rate_1080": 6000, "max_fps": 30},
 }
+UNKNOWN_DISPLAY_SIDE = 1920   # when the on-slide size isn't known
 
 
 def target_side(preset: str, display_long: float = 0) -> int:
     P = PRESETS.get(preset, PRESETS["best"])
-    return int(min(P["max_side"], max(P["min_side"], P["scale"] * (display_long or 0))))
+    if not display_long:
+        return min(P["max_side"], UNKNOWN_DISPLAY_SIDE)
+    side = int(min(P["max_side"], max(P["min_side"], P["scale"] * display_long)))
+    return side - side % 2
+
+
+def out_size(width: int, height: int, side: int) -> tuple[int, int]:
+    """The encode's size: long edge at most `side`, never upscaled, even numbers."""
+    if not width or not height:
+        return side, side * 9 // 16
+    k = min(1.0, side / max(width, height))
+    return max(2, int(width * k) // 2 * 2), max(2, int(height * k) // 2 * 2)
+
+
+def playback_caps(preset: str, width: int, height: int, fps: float, side: int) -> tuple[int, Optional[float]]:
+    """(peak bitrate in kbit/s, frame rate to convert to or None) so several videos play smoothly together."""
+    P = PRESETS.get(preset, PRESETS["best"])
+    w, h = out_size(width, height, side)
+    kbps = max(1500, int(P["rate_1080"] * (w * h) / (1920 * 1080)))
+    new_fps = None
+    if fps and fps > P["max_fps"] + 0.5:
+        f = fps
+        while f > P["max_fps"] + 0.5:      # 60 -> 30, 50 -> 25, 120 -> 30: whole frames dropped, motion stays even
+            f /= 2
+        new_fps = round(f, 3) if f >= 23.9 else float(P["max_fps"])
+    return kbps, new_fps
 MIN_SAVING = 0.10        # videos already well encoded are left alone
 
 _NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
@@ -64,22 +96,36 @@ def scale_filter(side: int = MAX_SIDE) -> str:
 SCALE_FILTER = scale_filter(MAX_SIDE)
 
 
+def _rate_args(maxrate_k: Optional[int], fps: Optional[float]) -> list[str]:
+    a = []
+    if maxrate_k:
+        a += ["-maxrate", f"{maxrate_k}k", "-bufsize", f"{maxrate_k * 2}k"]
+    # a keyframe every ~2 s keeps seeking and looping smooth
+    a += ["-g", str(int(round((fps or 30) * 2)))]
+    return a
+
+
 def compress_args(ffmpeg: str, src: str, out: str, side: int = MAX_SIDE, crf: int = CRF,
-                  audio: str = AUDIO_BITRATE) -> list[str]:
+                  audio: str = AUDIO_BITRATE, maxrate_k: Optional[int] = None,
+                  fps: Optional[float] = None, src_fps: Optional[float] = None) -> list[str]:
+    vf = scale_filter(side) + (f",fps={fps:g}" if fps else "") + ",format=yuv420p"
     return [ffmpeg, "-hide_banner", "-nostdin", "-y", "-i", src,
             "-map", "0:v:0", "-map", "0:a:0?",
-            "-vf", scale_filter(side) + ",format=yuv420p",
+            "-vf", vf,
             "-c:v", "libx264", "-preset", "slow", "-crf", str(crf), "-profile:v", "high",
+            *_rate_args(maxrate_k, fps or src_fps),
             "-c:a", "aac", "-b:a", audio, "-ac", "2",
             "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", out]
 
 
-def gif_args(ffmpeg: str, src: str, out: str, side: int = MAX_SIDE, crf: int = CRF) -> list[str]:
+def gif_args(ffmpeg: str, src: str, out: str, side: int = MAX_SIDE, crf: int = CRF,
+             maxrate_k: Optional[int] = None, fps: Optional[float] = None) -> list[str]:
     # GIF frame sizes may be odd; H.264 4:2:0 needs even dimensions.
     vf = (f"scale='min({side},iw)':'min({side},ih)':force_original_aspect_ratio=decrease:flags=lanczos,"
-          "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p")
+          "scale=trunc(iw/2)*2:trunc(ih/2)*2" + (f",fps={fps:g}" if fps else "") + ",format=yuv420p")
     return [ffmpeg, "-hide_banner", "-nostdin", "-y", "-i", src, "-an", "-vf", vf,
             "-c:v", "libx264", "-preset", "slow", "-crf", str(crf), "-profile:v", "high",
+            *_rate_args(maxrate_k, fps),
             "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", out]
 
 
@@ -105,6 +151,8 @@ class Probe:
     has_audio: bool
     codec: str
     psnr: Optional[float] = None
+    fps: float = 0.0
+    bitrate: int = 0          # video, bit/s (0 if unknown)
 
 
 def probe(ffprobe: str, path: str) -> Probe:
@@ -116,7 +164,21 @@ def probe(ffprobe: str, path: str) -> Probe:
     v = next((s for s in j.get("streams", []) if s.get("codec_type") == "video"), {})
     a = any(s.get("codec_type") == "audio" for s in j.get("streams", []))
     dur = float(j.get("format", {}).get("duration") or v.get("duration") or 0)
-    return Probe(dur, int(v.get("width") or 0), int(v.get("height") or 0), a, v.get("codec_name", ""))
+    fps = 0.0
+    for key in ("avg_frame_rate", "r_frame_rate"):
+        try:
+            n, d = (v.get(key) or "0/1").split("/")
+            if float(d) and float(n) / float(d) < 500:
+                fps = float(n) / float(d)
+                break
+        except (ValueError, ZeroDivisionError):
+            pass
+    try:
+        br = int(v.get("bit_rate") or j.get("format", {}).get("bit_rate") or 0)
+    except ValueError:
+        br = 0
+    return Probe(dur, int(v.get("width") or 0), int(v.get("height") or 0), a, v.get("codec_name", ""),
+                 fps=fps, bitrate=br)
 
 
 def run(args: list[str], duration: float = 0.0, progress: Optional[Callable[[float], None]] = None,
@@ -157,7 +219,9 @@ def compress_video(ffmpeg: str, ffprobe: str, src: str, out: str, progress=None,
                    preset: str = "best", display_long: float = 0, check: bool = True) -> Probe:
     P = PRESETS.get(preset, PRESETS["best"])
     info = probe(ffprobe, src)
-    run(compress_args(ffmpeg, src, out, target_side(preset, display_long), P["crf"], P["audio"]),
+    side = target_side(preset, display_long)
+    kbps, fps = playback_caps(preset, info.width, info.height, info.fps, side)
+    run(compress_args(ffmpeg, src, out, side, P["crf"], P["audio"], kbps, fps, info.fps or None),
         info.duration, progress, cancelled)
     info.psnr = measure_psnr(ffmpeg, src, out) if check else None
     return info
@@ -173,8 +237,10 @@ def gif_to_mp4(ffmpeg: str, ffprobe: str, src: str, out: str, progress=None, can
     except RuntimeError:
         info = Probe(0, 0, 0, False, "gif")
     side = target_side(preset, display_long)
+    _, fps = playback_caps(preset, info.width, info.height, info.fps, side)
     for crf in (P["gif_crf"], max(4, P["gif_crf"] - 6), 2):
-        run(gif_args(ffmpeg, src, out, side, crf), info.duration, progress, cancelled)
+        # GIFs are short and flat; no bitrate cap, or the retries couldn't raise quality
+        run(gif_args(ffmpeg, src, out, side, crf, None, fps), info.duration, progress, cancelled)
         info.psnr = measure_psnr(ffmpeg, src, out) if check else None
         if info.psnr is None or info.psnr >= P["min_psnr"]:
             break

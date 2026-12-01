@@ -171,6 +171,10 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int pid);
 }
 '@
 function FrontIsFigma {
@@ -181,10 +185,17 @@ $p = Get-Process -Name Figma -ErrorAction SilentlyContinue | Where-Object { $_.M
 if (-not $p) { exit 2 }
 $h = $p.MainWindowHandle
 if ([W]::IsIconic($h)) { [void][W]::ShowWindow($h, 9) }
-# Windows only lets the foreground app hand over focus; a tap of Alt is the standard way to allow it.
-[W]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero); [W]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
-[void][W]::SetForegroundWindow($h)
-Start-Sleep -Milliseconds 500
+# Windows only lets the foreground app hand over focus. Try the usual ways in turn:
+# a tap of Alt, then sharing input with the current foreground window for a moment.
+for ($try = 0; $try -lt 4 -and -not (FrontIsFigma); $try++) {
+  [W]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero); [W]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
+  $fg = [W]::GetForegroundWindow(); $x = 0
+  $t1 = [W]::GetWindowThreadProcessId($fg, [ref]$x); $t2 = [W]::GetCurrentThreadId()
+  $att = ($t1 -ne 0 -and $t1 -ne $t2) -and [W]::AttachThreadInput($t2, $t1, $true)
+  [void][W]::ShowWindow($h, 5); [void][W]::BringWindowToTop($h); [void][W]::SetForegroundWindow($h)
+  if ($att) { [void][W]::AttachThreadInput($t2, $t1, $false) }
+  Start-Sleep -Milliseconds 400
+}
 if (-not (FrontIsFigma)) { exit 3 }
 if ($env:SMO_DRY_RUN -eq '1') { exit 0 }
 $w = New-Object -ComObject WScript.Shell

@@ -93,7 +93,7 @@ Press **Optimise images**. Each image is resized to twice the size it's shown at
 
 ![Videos](images/06-videos.png)
 
-1. **Find & compress:** the app looks for each original in Dropbox by name, then checks it's *exactly* the same file (by fingerprint) before using it. It compresses each one to 1080p. GIFs become small looping videos.
+1. **Find & compress:** the app looks for each original in Dropbox by name, then checks it's *exactly* the same file (by fingerprint) before using it. It compresses each one to twice the size it's shown on the slide, so slides with several videos play smoothly. GIFs become small looping videos.
 2. **Replace in Figma:** for each video, a folder opens with the new file selected, and the plugin shows this card:
 
    ![Drag the file](images/plugin-guide.png)

@@ -33,7 +33,7 @@ from .oauth import DropboxOAuth, FigmaOAuth, OAuthError
 from .secure_store import SecureStore
 from .sources import (DropboxSource, HashCache, LocalFolderSource, dropbox_desktop_root, find_source)
 
-VERSION = "1.0.11"
+VERSION = "1.0.12"
 SMALL_IMAGE = 100 * 1024   # below this an image is never worth touching
 
 
@@ -91,6 +91,7 @@ class Engine:
         self.figma_auth = FigmaOAuth(cfg, store, port)
         self.dropbox_auth = DropboxOAuth(cfg, store, port)
         self.hash_cache = HashCache(os.path.join(data_dir(), "hash-cache.json"))
+        self.made_path = os.path.join(data_dir(), "made-videos.json")
         self.blob_dir = os.path.join(work_dir(), "blobs")
         self.out_dir = os.path.join(work_dir(), "out")
         self.dl_dir = os.path.join(work_dir(), "downloads")
@@ -273,6 +274,7 @@ class Engine:
         info = dict(info or {})
         info["_at"] = time.time()
         self.state["connections"]["plugin"] = {"connected": True, "file": info}
+        self._diag(f"plugin connected: deck={info.get('name')!r} has_key={bool(info.get('fileKey'))}")
         self._check_deck_match()
         self.activity("Plugin connected", f"Working in “{(info or {}).get('name', 'Figma')}”.")
 
@@ -690,6 +692,17 @@ class Engine:
         except Exception:
             self.version_saved = False
 
+    def _diag(self, msg: str) -> None:
+        """A short local log (diagnostics.log next to the settings) to see where opening a deck gets stuck."""
+        try:
+            p = os.path.join(os.path.dirname(self.made_path), "diagnostics.log")
+            if os.path.isfile(p) and os.path.getsize(p) > 512_000:
+                os.replace(p, p + ".old")
+            with open(p, "a", encoding="utf-8") as f:
+                f.write(f"{_dt.datetime.now():%Y-%m-%d %H:%M:%S} {msg}\n")
+        except OSError:
+            pass
+
     def _log_undo(self, entries: list[dict]):
         stamp = time.time()
         for e in entries:
@@ -863,6 +876,33 @@ class Engine:
     async def a_videos_prepare(self, p):
         return await self._exclusive("preparing videos", self._videos_prepare())
 
+    # ------------------------------------------- videos the app has made
+    def _made(self) -> dict:
+        try:
+            with open(self.made_path, encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    def _remember_made(self, out_hash: str, entry: dict) -> None:
+        d = self._made()
+        d[out_hash] = entry
+        tmp = self.made_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, indent=1)
+        os.replace(tmp, self.made_path)
+
+    def _original_of(self, deck_hash: str) -> Optional[dict]:
+        """If this video is one the app made earlier, where its original is."""
+        e = self._made().get(deck_hash)
+        if not e:
+            return None
+        if e.get("local") and os.path.isfile(e["local"]):
+            return {**e, "path": e["local"]}
+        if e.get("out") and os.path.isfile(e["out"]):   # our earlier encode, still on this computer
+            return {**e, "path": e["out"], "fromEncode": True}
+        return {**e, "path": None}
+
     async def _videos_prepare(self):
         st = self.state["videos"]
         if not (self.ffmpeg and self.ffprobe):
@@ -885,9 +925,16 @@ class Engine:
             nonlocal done
             first = group[0]
             src_path, temp = None, False
+            made = self._original_of(first["hash"]) if first["kind"] == "video" else None
+            deck_size = (made or {}).get("size")
             if first["kind"] == "gif":
                 src_path = os.path.join(self.blob_dir, first["hash"])
                 set_all(group, status="compressing", detail="Converting GIF to MP4", progress=0)
+            elif made and made.get("path"):
+                # Already optimised by this app: redo it from the original, so nothing is re-compressed twice
+                src_path = made["path"]
+                set_all(group, status="compressing", detail="Compressing", progress=0,
+                        source=made.get("source") or src_path, before=deck_size or os.path.getsize(src_path))
             else:
                 if not sources:
                     set_all(group, status="not_found", detail="Sign in to Dropbox (or set a local Dropbox folder) to find the original.")
@@ -899,6 +946,10 @@ class Engine:
                 if first_index:
                     self.activity("Preparing videos", "Looking through your Dropbox folder for the originals. The first search takes a minute.")
                 names = list(dict.fromkeys(v["name"] for v in group))
+                want = first["hash"]
+                if made and made.get("sourceHash"):   # look for the original instead of our earlier encode
+                    want = made["sourceHash"]
+                    names = list(dict.fromkeys([made.get("name") or ""] + names))
                 res = None
                 for nm in names:
                     def prog(f, g=group):
@@ -907,7 +958,7 @@ class Engine:
                         set_all(g, detail=f"Checking a candidate… {round(f * 100)}%")
                     res = await self.loop.run_in_executor(
                         self.io_pool, lambda nm=nm: find_source(
-                            nm, first["hash"], sources, self.dl_dir, int(self.cfg.get("max_candidates_to_hash")),
+                            nm, want, sources, self.dl_dir, int(self.cfg.get("max_candidates_to_hash")),
                             int(self.cfg.get("max_download_mb")) * 1_000_000, prog))
                     if res.status == "confirmed":
                         break
@@ -919,12 +970,17 @@ class Engine:
                     return
                 src_path, temp = res.path, res.temporary
                 set_all(group, status="compressing", detail="Compressing", progress=0,
-                        source=res.candidate.path, before=os.path.getsize(src_path))
+                        source=res.candidate.path, before=deck_size or os.path.getsize(src_path))
+                made = {"source": res.candidate.path, "name": res.candidate.name, "sourceHash": want,
+                        "local": None if temp else src_path}
             stem = re.sub(r'[\\/:*?"<>|]+', "_", os.path.splitext(first["name"])[0])[:60]
             out = os.path.join(self.out_dir, f"Slide{int(first['slide']):02d}_{stem}_{first['hash'][:6]}.mp4")
 
             preset = self.quality()
             display = max(v.get("display") or 0 for v in group)
+
+            if made and made.get("path") and os.path.normcase(os.path.abspath(made["path"])) == os.path.normcase(os.path.abspath(out)):
+                out = out[:-4] + "_v2.mp4"   # never write over the file being read
 
             def run():
                 fn = vidlib.gif_to_mp4 if first["kind"] == "gif" else vidlib.compress_video
@@ -934,7 +990,7 @@ class Engine:
             try:
                 set_all(group, detail="Compressing")
                 info = await self.loop.run_in_executor(self.vid_pool, run)
-                before = os.path.getsize(src_path)
+                before = deck_size or os.path.getsize(src_path)
                 after = os.path.getsize(out)
                 score = getattr(info, "psnr", None)
                 if score is not None and score < vidlib.PRESETS[preset]["min_psnr"]:
@@ -948,6 +1004,16 @@ class Engine:
                     q = f" · quality check passed ({score:.0f} dB)" if score else ""
                     set_all(group, status="ready", detail="Ready to replace" + q, before=before, after=after, out=out,
                             file=os.path.basename(out), psnr=round(score, 1) if score else None)
+                    if first["kind"] == "video":
+                        try:
+                            h = await self.loop.run_in_executor(self.io_pool, sha1_file, out)
+                            m = made or {}
+                            self._remember_made(h, {
+                                "source": m.get("source") or group[0].get("source"), "name": m.get("name") or first["name"],
+                                "sourceHash": m.get("sourceHash") or first["hash"], "local": m.get("local"),
+                                "out": out, "size": after})
+                        except Exception:
+                            pass
             except Exception as e:
                 set_all(group, status="error", detail=str(e)[:200])
             finally:
@@ -1193,11 +1259,13 @@ class Engine:
             await asyncio.sleep(1)
         since = time.time()
         self._auto_set("open", "running", "Opening the deck in Figma…")
-        if not await self.loop.run_in_executor(self.io_pool, figma_desktop.open_deck, url):
+        opened = await self.loop.run_in_executor(self.io_pool, figma_desktop.open_deck, url)
+        self._diag(f"open deck key={key} slug={slug!r} opened={opened}")
+        if not opened:
             self._auto_set("open", "waiting", "Open this deck in Figma and run Plugins › Development › Steelworks Media Optimiser.")
         else:
             await asyncio.sleep(self.OPEN_WAIT)       # let Figma load the file
-        attempts, deadline = 0, time.time() + 300
+        attempts, deadline, last_msg = 0, time.time() + 300, ""
         while time.time() < deadline and not self._auto_stop:
             plug = self.state["connections"]["plugin"]
             if plug.get("connected") and self._deck_matches(plug.get("file") or {}, key, slug, since):
@@ -1211,11 +1279,16 @@ class Engine:
                 attempts += 1
                 self._auto_set("open", "running", "Starting the plugin in Figma…")
                 ok, msg = await self.loop.run_in_executor(self.io_pool, figma_desktop.start_plugin)
+                f = plug.get("file") or {}
+                self._diag(f"start plugin attempt {attempts}: ok={ok} msg={msg!r} plugin_connected={bool(plug.get('connected'))} "
+                           f"plugin_deck={f.get('name')!r} has_key={bool(f.get('fileKey'))} connected_after_open={f.get('_at', 0) >= since}")
+                last_msg = "" if ok else (msg or "")
                 if not ok and msg:
                     self._auto_set("open", "waiting", msg)
             elif attempts >= 3:
-                self._auto_set("open", "waiting", "Almost there: in Figma, choose Plugins › Development › Steelworks Media Optimiser "
-                                                  "(and click Connect if it asks).")
+                why = (last_msg.rstrip(".") + ". ") if last_msg else ""
+                self._auto_set("open", "waiting", why + "Almost there: click into Figma, then choose Plugins › Development › "
+                                                  "Steelworks Media Optimiser (and click Connect if it asks).")
             await asyncio.sleep(self.POLL)
         raise RuntimeError("The deck didn't connect. Open it in Figma, run the plugin, then try again.")
 

@@ -320,3 +320,25 @@ class TestChoosingAnotherDeck(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             await e.a_deck_set({"url": self.B})
         self.assertEqual(e.state["deck"]["key"], "AAAAAAAAAAAAAAAAAAAAAA")
+
+
+class TestRedoFromOriginal(unittest.IsolatedAsyncioTestCase):
+    """A deck optimised earlier holds the app's own encodes; redoing them starts from the original."""
+
+    async def test_remembers_what_it_made(self):
+        e = FakeEngine(config.Config(os.path.join(TMP, "cfg4.json")), SecureStore(os.path.join(TMP, "s4.bin")), 47894)
+        e.made_path = os.path.join(TMP, "made.json")
+        orig = os.path.join(TMP, "orig.mp4")
+        enc = os.path.join(TMP, "enc.mp4")
+        for p in (orig, enc):
+            open(p, "wb").write(b"x")
+        self.assertIsNone(e._original_of("abc"))
+        e._remember_made("abc", {"source": "Dropbox/a/orig.mp4", "name": "orig.mp4", "sourceHash": "h0", "local": orig, "out": enc, "size": 1})
+        self.assertEqual(e._original_of("abc")["path"], orig, "the original comes first")
+        os.remove(orig)
+        o = e._original_of("abc")
+        self.assertEqual((o["path"], o.get("fromEncode")), (enc, True), "then the earlier encode on this computer")
+        os.remove(enc)
+        o = e._original_of("abc")
+        self.assertIsNone(o["path"])
+        self.assertEqual(o["sourceHash"], "h0", "then search Dropbox for the original by its own hash")
