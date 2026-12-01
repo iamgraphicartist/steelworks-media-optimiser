@@ -47,9 +47,10 @@ jobs:
         shell: pwsh
         run: |
           # Chocolatey has short outages (503s), so retry, and fetch ffmpeg directly if it stays down.
-          function Install-Choco($pkg) {
+          # ffmpeg is pinned to 9.0.2: the quality checks are tuned on it, and 9.1 converts GIF colours differently.
+          function Install-Choco($pkg, $ver) {
             for ($i = 1; $i -le 4; $i++) {
-              choco install $pkg -y --no-progress
+              if ($ver) { choco install $pkg --version $ver -y --no-progress } else { choco install $pkg -y --no-progress }
               if ($LASTEXITCODE -eq 0) { return $true }
               Write-Host "choco $pkg failed (attempt $i), retrying in 30s"; Start-Sleep 30
             }
@@ -57,11 +58,11 @@ jobs:
           }
           if (-not (Install-Choco innosetup)) { throw "Inno Setup could not be installed" }
           New-Item -ItemType Directory -Force vendor/ffmpeg | Out-Null
-          if (Install-Choco ffmpeg) {
+          if (Install-Choco ffmpeg 9.0.2) {
             $bin = Get-ChildItem C:\ProgramData\chocolatey\lib\ffmpeg -Recurse -Filter ffmpeg.exe | Where-Object { $_.DirectoryName -like '*\bin' } | Select-Object -First 1
             $dir = $bin.DirectoryName
           } else {
-            Invoke-WebRequest https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip -OutFile "$env:RUNNER_TEMP\ffmpeg.zip"
+            Invoke-WebRequest https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-essentials_build.zip -OutFile "$env:RUNNER_TEMP\ffmpeg.zip"
             Expand-Archive "$env:RUNNER_TEMP\ffmpeg.zip" "$env:RUNNER_TEMP\ffmpeg"
             $dir = (Get-ChildItem "$env:RUNNER_TEMP\ffmpeg" -Recurse -Filter ffmpeg.exe | Select-Object -First 1).DirectoryName
           }
@@ -74,12 +75,16 @@ jobs:
         run: |
           brew install ffmpeg   # used by the tests
           mkdir -p vendor/ffmpeg
-          A=$([ "${{ matrix.arch }}" = "arm64" ] && echo arm64 || echo amd64)
+          # Pinned to ffmpeg 9.0.2 (the version the quality checks are tuned on), verified by checksum.
+          if [ "${{ matrix.arch }}" = "arm64" ]; then B=macos/arm64/1789931890_9.0.2; else B=macos/amd64/1789931006_9.0.2; fi
           for t in ffmpeg ffprobe; do
             for i in 1 2 3; do
-              curl -fsSL -o "/tmp/$t.zip" "https://ffmpeg.martin-riedl.de/redirect/latest/macos/$A/release/$t.zip" && break
+              curl -fsSL -o "/tmp/$t.zip" "https://ffmpeg.martin-riedl.de/download/$B/$t.zip" &&
+              curl -fsSL -o "/tmp/$t.zip.sha256" "https://ffmpeg.martin-riedl.de/download/$B/$t.zip.sha256" && break
               sleep 10
             done
+            want=$(awk '{print $1}' "/tmp/$t.zip.sha256"); got=$(shasum -a 256 "/tmp/$t.zip" | awk '{print $1}')
+            if [ "$want" != "$got" ]; then echo "::error::$t.zip checksum mismatch"; exit 1; fi
             unzip -o -q "/tmp/$t.zip" -d vendor/ffmpeg
           done
           chmod +x vendor/ffmpeg/*
