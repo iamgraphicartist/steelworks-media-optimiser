@@ -241,10 +241,10 @@ def gif_to_mp4(ffmpeg: str, ffprobe: str, src: str, out: str, progress=None, can
     except RuntimeError:
         info = Probe(0, 0, 0, False, "gif")
     side = target_side(preset, display_long)
-    _, fps = playback_caps(preset, info.width, info.height, info.fps, side)
     for crf in (P["gif_crf"], max(4, P["gif_crf"] - 6), 2):
-        # GIFs are short and flat; no bitrate cap, or the retries couldn't raise quality
-        run(gif_args(ffmpeg, src, out, side, crf, None, fps), info.duration, progress, cancelled)
+        # GIFs are short and flat: no bitrate cap (the retries must be able to raise quality), and their
+        # timing is kept as it is (GIF frame delays vary, and ffmpeg may report a nominal 100 fps).
+        run(gif_args(ffmpeg, src, out, side, crf), info.duration, progress, cancelled)
         info.psnr = measure_psnr(ffmpeg, src, out) if check else None
         if info.psnr is None or info.psnr >= P["min_psnr"]:
             break
