@@ -254,6 +254,13 @@ class TestVideo(unittest.TestCase):
     def test_gif_to_silent_even_mp4(self):
         out = os.path.join(self.tmp, "anim.mp4")
         info = video.gif_to_mp4(FFMPEG, FFPROBE, self.gif, out)
+        if info.psnr < video.PRESETS["best"]["min_psnr"]:   # explain the failure on a build machine
+            ver = subprocess.run([FFMPEG, "-version"], capture_output=True, text=True).stdout.splitlines()[0]
+            frames = [subprocess.run([FFPROBE, "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries",
+                                      "stream=nb_read_frames,r_frame_rate,avg_frame_rate", "-of", "csv=p=0", f],
+                                     capture_output=True, text=True).stdout.strip() for f in (self.gif, out)]
+            print("
+GIF PSNR", info.psnr, "|", ver, "| gif frames/rates", frames[0], "| mp4", frames[1])
         self.assertGreaterEqual(info.psnr, video.PRESETS["best"]["min_psnr"])
         p = video.probe(FFPROBE, out)
         self.assertEqual(p.codec, "h264")
